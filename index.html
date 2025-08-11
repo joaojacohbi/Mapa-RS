@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RS por Macrorregiões — Mapa Interativo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIINIG1K4Z1rqo9L1jypC8v+Q64C2v3RYXQ=" crossorigin="" />
+  <style>
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
+    #map { height: 100vh; width: 100%; }
+    .toolbar { position: absolute; z-index: 1000; top: 12px; left: 12px; background: #fff; border-radius: 12px; box-shadow: 0 6px 16px rgba(0,0,0,.15); padding: 10px; width: 320px; }
+    .toolbar h1 { font-size: 16px; margin: 0 0 6px; }
+    .toolbar .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+    .legend { padding: 6px 8px; background: white; line-height: 1.2; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.1); }
+    .legend i { width: 12px; height: 12px; float: left; margin-right: 6px; opacity: .9; border-radius: 2px; }
+    .sidepanel { position: absolute; z-index: 1000; top: 12px; right: 12px; width: 360px; max-width: calc(100% - 40px); background: #fff; border-radius: 12px; box-shadow: 0 6px 16px rgba(0,0,0,.15); padding: 12px; }
+    .sidepanel h2 { font-size: 16px; margin: 0 0 8px; }
+    .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kv label { font-size: 12px; color: #374151; }
+    .kv input, .kv textarea, select { width: 100%; padding: 6px 8px; border: 1px solid #e5e7eb; border-radius: 8px; }
+    .btn { padding: 8px 10px; border: 0; border-radius: 8px; background: #ef4444; color: #fff; cursor: pointer; }
+    .btn.secondary { background: #111827; }
+    .note { font-size: 12px; color: #6b7280; margin-top: 6px; }
+    @media (max-width: 900px) { .toolbar { width: calc(100% - 24px); } .sidepanel { width: calc(100% - 24px); } }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="toolbar">
+    <h1>RS — Macrorregiões</h1>
+    <div class="row">
+      <small>Este protótipo pinta as <b>8 macrorregiões</b> com cores distintas. Clique em uma região para ver/editar números e uma pequena tabela. Os dados ficam salvos no <b>localStorage</b> do seu navegador.</small>
+    </div>
+    <div class="row">
+      <label><input id="chkLabels" type="checkbox" checked> Mostrar rótulos</label>
+    </div>
+    <div class="row">
+      <button id="btnExport" class="btn secondary">Exportar dados (JSON)</button>
+      <button id="btnImport" class="btn secondary">Importar</button>
+      <input type="file" id="fileImport" accept="application/json" style="display:none" />
+    </div>
+  </div>
+
+  <div class="sidepanel" id="panel" style="display:none">
+    <h2 id="panelTitle">Editar dados</h2>
+    <div class="kv">
+      <label>Macrorregião
+        <select id="selRegion"></select>
+      </label>
+      <label>Indicador 1 (ex.: Doações/mês)
+        <input id="inpIndicador1" type="number" min="0" step="1" />
+      </label>
+      <label>Indicador 2 (ex.: Coletas)
+        <input id="inpIndicador2" type="number" min="0" step="1" />
+      </label>
+      <label>Indicador 3 (ex.: % Estoque)
+        <input id="inpIndicador3" type="number" min="0" step="0.1" />
+      </label>
+      <label style="grid-column: 1 / -1;">Tabela (opcional) — HTML simples ou Markdown
+        <textarea id="inpTabela" rows="5" placeholder="Ex.: | Indicador | Valor |\n|---|---|\n| Unidades | 10 |"></textarea>
+      </label>
+    </div>
+    <div class="row" style="margin-top:10px; justify-content: space-between;">
+      <button class="btn" id="btnSalvar">Salvar</button>
+      <button class="btn secondary" id="btnFechar">Fechar</button>
+    </div>
+    <div class="note">Dica: você pode colar uma tabela em Markdown; o protótipo converte automaticamente para HTML simples no popup.</div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    // ========================
+    // 1) CONFIGURAÇÃO BÁSICA
+    // ========================
+    const map = L.map('map').setView([-30.2, -53.1], 6);
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contrib.' }).addTo(map);
+
+    // URL do GeoJSON de macrorregiões do RS.
+    // 👉 Substitua pela fonte oficial que você tiver (SES/IBGE/ARQUIVO PRÓPRIO):
+    const URL_MACRO = 'COLOQUE_AQUI_URL_DO_SEU_GEOJSON_DE_MACRORREGIOES_RS.geojson';
+
+    // Se você ainda não tem um GeoJSON, exporte do QGIS (campo com o nome da macrorregião).
+    // O script tenta ler o nome em uma destas chaves: name, nome, macro, NM_MACRO, MACRO, REGIAO.
+
+    // Paleta para 8 regiões
+    const COLORS = ['#ef4444','#10b981','#3b82f6','#f59e0b','#8b5cf6','#ec4899','#14b8a6','#84cc16'];
+
+    // Estado de rótulos e dados
+    let labelsLayer = L.layerGroup().addTo(map);
+    let macroLayer = null;
+
+    // Banco simples de dados por macrorregião (carregado/salvo no localStorage)
+    const STORAGE_KEY = 'rs_macro_dados_v1';
+    let dados = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+
+    function salvarDados() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(dados));
+    }
+
+    function nomeRegiaoFromProps(props) {
+      return props.name || props.nome || props.macro || props.NM_MACRO || props.MACRO || props.REGIAO || props.REGION || 'Macrorregião';
+    }
+
+    function markdownToTable(md) {
+      if (!md) return '';
+      // Conversão rápida de Markdown de tabela para HTML simples (bem básica)
+      const linhas = md.trim().split(/\r?\n/).filter(l => l.trim());
+      if (linhas.length < 2 || !linhas[1].match(/^\s*\|?\s*[-:]+/)) {
+        // Não é tabela markdown -> devolve como parágrafo
+        return `<p>${md.replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>')}</p>`;
+      }
+      const rows = [];
+      for (let i=0;i<linhas.length;i++) {
+        let l = linhas[i].trim();
+        if (!l.startsWith('|')) l = '|' + l;
+        if (!l.endsWith('|')) l = l + '|';
+        rows.push(l.split('|').slice(1,-1).map(c=>c.trim()));
+      }
+      const thead = rows[0];
+      const body = rows.slice(2);
+      const ths = thead.map(h=>`<th style="padding:4px 6px; border:1px solid #e5e7eb; text-align:left; background:#f9fafb;">${h}</th>`).join('');
+      const trs = body.map(r=>`<tr>${r.map(c=>`<td style=\"padding:4px 6px; border:1px solid #e5e7eb;\">${c}</td>`).join('')}</tr>`).join('');
+      return `<table style="border-collapse:collapse; font-size:12px; margin-top:6px;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+    }
+
+    function popupContent(nome) {
+      const d = dados[nome] || { indicador1: 0, indicador2: 0, indicador3: 0, tabela: '' };
+      const tabelaHTML = markdownToTable(d.tabela);
+      return `
+        <div style="min-width:220px">
+          <div style="font-weight:600; margin-bottom:6px;">${nome}</div>
+          <div style="font-size:13px; line-height:1.4">
+            <div><b>Indicador 1:</b> ${d.indicador1 ?? 0}</div>
+            <div><b>Indicador 2:</b> ${d.indicador2 ?? 0}</div>
+            <div><b>Indicador 3:</b> ${d.indicador3 ?? 0}</div>
+            ${tabelaHTML}
+          </div>
+          <button class="btn" style="margin-top:8px" onclick="abrirPainel('${nome}')">Editar</button>
+        </div>`;
+    }
+
+    function rotuloCentroide(layer, nome, idx) {
+      const c = layer.getBounds().getCenter();
+      const label = L.divIcon({ className: 'macro-label', html: `<div style="background:rgba(255,255,255,.8); padding:2px 6px; border-radius:6px; font-size:12px; border:1px solid #e5e7eb;">${idx+1}. ${nome}</div>` });
+      return L.marker(c, { icon: label, interactive: false });
+    }
+
+    function desenharLegenda(nomes) {
+      if (window._legendCtrl) map.removeControl(window._legendCtrl);
+      const legend = L.control({ position: 'bottomright' });
+      legend.onAdd = function() {
+        const div = L.DomUtil.create('div', 'legend');
+        div.innerHTML = '<b>Macrorregiões</b><br>' + nomes.map((n, i) => `<i style="background:${COLORS[i%COLORS.length]}"></i>${i+1}. ${n}`).join('<br>');
+        return div;
+      };
+      legend.addTo(map);
+      window._legendCtrl = legend;
+    }
+
+    function carregarMacrorregioes() {
+      fetch(URL_MACRO)
+        .then(r => r.json())
+        .then(geo => {
+          if (macroLayer) macroLayer.remove();
+          labelsLayer.clearLayers();
+
+          const nomes = [];
+          let idx = -1;
+
+          macroLayer = L.geoJSON(geo, {
+            style: function(feat) {
+              idx += 1; // avança a cor
+              const cor = COLORS[idx % COLORS.length];
+              feat.properties.__colorIdx = idx; // guarda para rótulo
+              return { color: '#111827', weight: 1, fillColor: cor, fillOpacity: 0.45 };
+            },
+            onEachFeature: function(feat, layer) {
+              const nome = nomeRegiaoFromProps(feat.properties);
+              nomes.push(nome);
+              layer.bindPopup(() => popupContent(nome));
+              layer.on('mouseover', () => layer.setStyle({ weight: 2 }));
+              layer.on('mouseout',  () => layer.setStyle({ weight: 1 }));
+              layer.on('click', () => layer.openPopup());
+
+              // rótulos
+              const i = feat.properties.__colorIdx;
+              const label = rotuloCentroide(layer, nome, i);
+              labelsLayer.addLayer(label);
+
+              // preenche dropdown do painel
+              const opt = document.createElement('option');
+              opt.value = nome; opt.textContent = `${i+1}. ${nome}`;
+              selRegion.appendChild(opt);
+
+              // inicializa dados se não existir
+              if (!dados[nome]) dados[nome] = { indicador1: 0, indicador2: 0, indicador3: 0, tabela: '' };
+            }
+          }).addTo(map);
+
+          map.fitBounds(macroLayer.getBounds(), { padding: [20, 20] });
+          salvarDados();
+          desenharLegenda(nomes);
+        })
+        .catch(err => {
+          console.error('Falha ao carregar GeoJSON de macrorregiões:', err);
+          alert('⚠️ Não foi possível carregar o GeoJSON de macrorregiões. Substitua URL_MACRO por um link válido do seu arquivo.');
+        });
+    }
+
+    // Controles simples
+    const chkLabels = document.getElementById('chkLabels');
+    chkLabels.addEventListener('change', () => {
+      if (chkLabels.checked) labelsLayer.addTo(map); else map.removeLayer(labelsLayer);
+    });
+
+    // Painel de edição
+    const panel = document.getElementById('panel');
+    const selRegion = document.getElementById('selRegion');
+    const inp1 = document.getElementById('inpIndicador1');
+    const inp2 = document.getElementById('inpIndicador2');
+    const inp3 = document.getElementById('inpIndicador3');
+    const inpTabela = document.getElementById('inpTabela');
+
+    window.abrirPainel = function(nome) {
+      panel.style.display = 'block';
+      document.getElementById('panelTitle').textContent = `Editar • ${nome}`;
+      selRegion.value = nome;
+      const d = dados[nome] || { indicador1: 0, indicador2: 0, indicador3: 0, tabela: '' };
+      inp1.value = d.indicador1 ?? 0;
+      inp2.value = d.indicador2 ?? 0;
+      inp3.value = d.indicador3 ?? 0;
+      inpTabela.value = d.tabela || '';
+    }
+
+    document.getElementById('btnFechar').addEventListener('click', () => panel.style.display = 'none');
+
+    document.getElementById('btnSalvar').addEventListener('click', () => {
+      const nome = selRegion.value;
+      dados[nome] = {
+        indicador1: Number(inp1.value || 0),
+        indicador2: Number(inp2.value || 0),
+        indicador3: Number(inp3.value || 0),
+        tabela: inpTabela.value || ''
+      };
+      salvarDados();
+      panel.style.display = 'none';
+      // Reforça atualização do popup ao reabrir
+      if (macroLayer) macroLayer.eachLayer(l => { /* noop para manter */ });
+    });
+
+    // Exportar/Importar
+    const btnExport = document.getElementById('btnExport');
+    btnExport.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(dados, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'dados-macrorregioes-rs.json'; a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    const btnImport = document.getElementById('btnImport');
+    const fileImport = document.getElementById('fileImport');
+    btnImport.addEventListener('click', () => fileImport.click());
+    fileImport.addEventListener('change', (ev) => {
+      const file = ev.target.files[0]; if (!file) return;
+      const fr = new FileReader();
+      fr.onload = () => {
+        try { dados = JSON.parse(fr.result); salvarDados(); alert('Dados importados! Reabra um popup para ver.'); } catch(e) { alert('Arquivo inválido.'); }
+      };
+      fr.readAsText(file);
+    });
+
+    // Carrega as macrorregiões
+    carregarMacrorregioes();
+  </script>
+</body>
+</html>
